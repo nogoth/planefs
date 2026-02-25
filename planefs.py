@@ -155,7 +155,7 @@ class MemoryStore:
 
 class CalcTool:
     name = "calc"
-    readme = b"""\
+    readme = """\
 tool: calc
 description: Evaluate a math expression and return the result.
 interface:
@@ -185,7 +185,7 @@ example:
 
 
 class LLMTool:
-    readme = b"""\
+    readme = """\
 tool: llm
 description: Multi-turn conversation with a language model.
 interface:
