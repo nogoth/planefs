@@ -2,6 +2,31 @@ planefs — Mount an LLM agent as a POSIX filesystem
 
 An implementation of Plan 9-style file-based I/O for multi-agent LLM systems. Agents are mounted at mount points and controlled via standard Unix tools: cat, echo, ls.
 
+## Why planefs
+
+Most agent frameworks give the model a list of tools as JSON schemas loaded into
+the context window. planefs takes a different approach: agents are mounted as
+POSIX filesystems. Tools are directories. Invoking a tool is a write followed by
+a read.
+
+This is the Plan 9 philosophy — everything is a file, the filesystem is the
+universal protocol. The payoff is that your entire Unix toolchain becomes an
+agent interface with no glue code:
+
+```bash
+cat /tmp/agents/researcher/tools/index   # discover tools
+ls /tmp/agents/                          # see running agents
+grep -r "error" /tmp/planefs/llm/memories/  # search conversation history
+diff <(cat agent1/llm/response) <(cat agent2/llm/response)  # compare outputs
+```
+
+No JSON schemas in context. No tool-calling protocol to learn. Just files.
+
+The approach also maps directly onto how Anthropic's own engineering team has
+started thinking about MCP tool delivery — representing tools as a directory of
+files an agent can explore rather than loading all definitions upfront. planefs
+takes that idea to its logical conclusion.
+
 ## Installation
 
 use `uv`. It's a great way to get the freedom from strange venvs or other awesome coding practices that actually aren't.
@@ -28,6 +53,27 @@ uv run planefs.py /tmp/planefs
 echo "what is 2 to the power of 10?" > /tmp/planefs/llm/prompt
 cat /tmp/planefs/llm/status      # idle, queued, thinking, or ready
 cat /tmp/planefs/llm/response
+```
+
+### Testing without an API key
+
+planefs runs in stub mode when `ANTHROPIC_API_KEY` is not set. The LLM tool
+returns canned responses so you can test the filesystem plumbing, tool wiring,
+and agent chaining without making any API calls:
+
+```bash
+# No key needed
+echo "hello" > /tmp/planefs/llm/prompt
+while [ "$(cat /tmp/planefs/llm/status)" != "ready" ]; do sleep 0.2; done
+cat /tmp/planefs/llm/response
+# Output: [stub] You said: hello
+#         Set ANTHROPIC_API_KEY for real responses.
+```
+
+Set the key when you're ready for real responses:
+
+```bash
+export ANTHROPIC_API_KEY="sk-ant-..."
 ```
 
 ## Command-line options
@@ -187,6 +233,81 @@ while [ "$(cat /tmp/planefs/tools/search/status)" != "ready" ]; do sleep 0.2; do
 cat /tmp/planefs/tools/search/result
 ```
 
+### Adding tools from the MCP ecosystem via mcporter
+
+[mcporter](https://github.com/steipete/mcporter) can generate standalone
+TypeScript CLIs from any MCP server. These drop directly into planefs's tools
+directory.
+
+**Install mcporter:**
+
+```bash
+npm install -g mcporter
+# or use npx
+```
+
+**Generate a tool:**
+
+```bash
+# Generate a CLI for context7 (documentation lookup, no auth required)
+npx mcporter generate-cli context7 --output ./tools/context7.ts --runtime node
+
+# Install its dependencies
+cd tools && npm init -y && npm install mcporter commander && cd ..
+```
+
+**Use it from planefs:**
+
+```bash
+# Discover the tool's interface
+cat /tmp/planefs/tools/context7/README
+
+# Invoke it — tool args are space-separated CLI flags
+echo "resolve-library-id --query react --library-name react" \
+  > /tmp/planefs/tools/context7/query
+while [ "$(cat /tmp/planefs/tools/context7/status)" != "ready" ]; do sleep 0.2; done
+cat /tmp/planefs/tools/context7/result
+```
+
+**Writing your own TypeScript tools:**
+
+Tools are standard CLI programs. Write them with
+[commander](https://github.com/tj/commander.js) and follow the same pattern:
+
+```typescript
+/**
+ * tool: myTool
+ * description: What this tool does.
+ * example:
+ *   myTool <required-arg> --option value
+ */
+import { Command } from "commander";
+
+const program = new Command();
+program
+  .argument("<input>", "required input")
+  .option("--flag <value>", "optional flag")
+  .action(async (input, options) => {
+    // do work, print to stdout
+    console.log(`result: ${input}`);
+  });
+
+program.parse();
+```
+
+planefs extracts the JSDoc block at the top of each file and serves it as the
+tool's README. Write good JSDoc and the agent gets good documentation for free.
+
+**Tool invocation format:**
+
+All tool queries use space-separated CLI args, shell-quoted for values with
+spaces:
+
+```bash
+echo 'resolve-library-id --query "react hooks" --library-name react' \
+  > /tmp/planefs/tools/context7/query
+```
+
 ## Multi-agent chaining
 
 Run multiple agents in separate terminals, each mounted at its own point:
@@ -263,6 +384,32 @@ coder	/tmp/agents/coder	calc, llm, parse
 ```
 
 Disable with `--no-registry` flag.
+
+### Using with Claude Code
+
+planefs ships a `SKILL.md` that teaches Claude Code the filesystem protocol.
+Point Claude Code at it at the start of a session and it can discover agents,
+use tools, chain agents together, and inspect conversation history without any
+further explanation.
+
+A minimal Claude Code session prompt:
+
+```
+Read SKILL.md to understand the planefs protocol. Agents are running and
+registered at /tmp/agents/registry.
+
+Your task: <describe task here>
+```
+
+Claude Code will:
+1. Read SKILL.md
+2. Read `/tmp/agents/registry` to discover available agents
+3. Read each agent's `/tools/index` to discover capabilities
+4. Use tools and chain agents as needed
+
+The SKILL.md also documents the chaining patterns — simple pipe, structured
+handoff, and iterative refinement loop — so Claude Code can apply them without
+being told.
 
 ## Unmounting
 
@@ -372,8 +519,31 @@ export ANTHROPIC_API_KEY="sk-..."
 
 Without this, the LLM tool returns stub responses.
 
-## Limitations and future work
+## Current limitations
 
-- Tools currently support TypeScript (executed via bun). CLI tool wrapping is planned.
-- Async tools have a 30-second timeout.
-- File size limits are not enforced; very large reads/writes may be slow.
+**In-memory state** — agent state (conversation history, persistent memories
+written at runtime) is not persisted to disk. Restarting planefs clears all
+in-memory state. Persistent memories loaded from `--memory-dir` at startup are
+re-read on each launch.
+
+**Local only** — agents communicate via the local filesystem. There is no
+transport layer for remote agents. Mounting a remote agent over SSHFS or NFS
+would work but is untested.
+
+**No filesystem auth** — the FUSE mount has no authentication. Any process with
+access to the mountpoint can read conversation history, write to prompts, and
+modify persistent memories. Run with appropriate filesystem permissions for your
+threat model.
+
+**30-second tool timeout** — TypeScript tools are killed after 30 seconds.
+Long-running tools will return an error. This is configurable in the TSTool
+class if needed.
+
+**Concurrent writes serialize** — writing to a tool's query while a previous
+call is still running queues the second call rather than running it in parallel.
+Status transitions to `queued` while waiting. This is intentional — it prevents
+races on shared result/status files.
+
+**Tool arg splitting** — tool query strings are split with Python's `shlex`,
+which handles shell quoting correctly. JSON is not supported as a query format;
+use CLI flags instead.
