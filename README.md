@@ -250,11 +250,9 @@ npm install -g mcporter
 
 ```bash
 # Generate a CLI for context7 (documentation lookup, no auth required)
-npx mcporter generate-cli context7 --output ./tools/context7.ts --runtime node
-
-# Install its dependencies
-cd tools && npm init -y && npm install mcporter commander && cd ..
+npx mcporter generate-cli context7 --output ./tools/context7.ts
 ```
+
 
 **Use it from planefs:**
 
