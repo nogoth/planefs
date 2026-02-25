@@ -339,7 +339,7 @@ class TSTool:
             self._status = b"running\n"
         try:
             result = subprocess.run(
-                ["npx", "ts-node", self.ts_path, query],
+                ["npx", "--yes", "ts-node", self.ts_path, query],
                 capture_output=True, text=True, timeout=30,
             )
             output = result.stdout or result.stderr or "(no output)\n"
