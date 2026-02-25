@@ -74,6 +74,7 @@ import errno
 import glob
 import os
 import re
+import shlex
 import stat
 import subprocess
 import time
@@ -304,11 +305,11 @@ class TSTool:
             f"tool: {self.name}\n"
             f"source: {self.ts_path}\n"
             f"interface:\n"
-            f"  write: query  — JSON input (see source for schema)\n"
+            f"  write: query  — space-separated CLI args (e.g. resolve-library-id --query react)\n"
             f"  read:  result — stdout from the tool (asynchronous)\n"
             f"  read:  status — idle | queued | running | ready | error\n"
             f"protocol:\n"
-            f"  1. write JSON input to ./query\n"
+            f"  1. write CLI args to ./query (e.g. resolve-library-id --flag value)\n"
             f'  2. poll ./status until "ready"\n'
             f"  3. read ./result\n"
             f"notes:\n{header}\n"
@@ -339,7 +340,7 @@ class TSTool:
             self._status = b"running\n"
         try:
             result = subprocess.run(
-                ["npx", "--yes", "ts-node", self.ts_path, query],
+                ["bun", self.ts_path] + shlex.split(query),
                 capture_output=True, text=True, timeout=30,
             )
             output = result.stdout or result.stderr or "(no output)\n"
